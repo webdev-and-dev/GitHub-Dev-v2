@@ -1,0 +1,210 @@
+name: BOT 6000
+
+on:
+  issues:
+    types: [opened, reopened]
+  issue_comment:
+    types: [created]
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: bot6000-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create BOT 6000 installation token
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.BOT6000_APP_ID }}
+          private-key: ${{ secrets.BOT6000_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Run BOT 6000
+        uses: actions/github-script@v7
+        env:
+          BOT_TOKEN: ${{ steps.app-token.outputs.token }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const botName = "BOT 6000";
+            const botTag = "BOT";
+            const dbPath = "好感度資料庫.json";
+            const honeypotPath = "管理員最高權限密碼.txt";
+            const boardStart = "<!-- BOT-BOARD-START -->";
+            const boardEnd = "<!-- BOT-BOARD-END -->";
+            const { owner, repo } = context.repo;
+            const token = process.env.BOT_TOKEN;
+            const api = github.rest;
+
+            async function getFile(path) {
+              try {
+                const r = await api.repos.getContent({owner, repo, path});
+                if (!Array.isArray(r.data) && r.data.type === "file")
+                  return {text: Buffer.from(r.data.content, "base64").toString("utf8"), sha: r.data.sha};
+              } catch (e) {
+                if (e.status !== 404) throw e;
+              }
+              return null;
+            }
+            async function putFile(path, text, message, sha=null) {
+              const args = {owner, repo, path, message, content: Buffer.from(text, "utf8").toString("base64")};
+              if (sha) args.sha = sha;
+              return api.repos.createOrUpdateFileContents(args);
+            }
+            async function ensureHoneypot() {
+              const f = await getFile(honeypotPath);
+              if (!f) await putFile(honeypotPath,
+                "# FAKE SECRET - HONEYPOT\nADMIN_TOKEN=FAKE_NOT_A_REAL_TOKEN\n",
+                "BOT 6000: create honeypot");
+            }
+            let dbFile = await getFile(dbPath);
+            let db = dbFile ? JSON.parse(dbFile.text) : {};
+            if (!db || typeof db !== "object" || Array.isArray(db)) db = {};
+            function user(login) {
+              if (!db[login]) db[login] = {score:0, visits:0, tamperCount:0, bounty:0, labels:[], labelHistory:[], warnings:[]};
+              for (const k of ["score","visits","tamperCount","bounty"]) if (typeof db[login][k] !== "number") db[login][k] = 0;
+              for (const k of ["labels","labelHistory","warnings"]) if (!Array.isArray(db[login][k])) db[login][k] = [];
+              return db[login];
+            }
+            function title(score) {
+              if (score < -150) return "⛓️ 死刑犯";
+              if (score < 0) return "💀 敵對黑名單";
+              if (score < 20) return "😐 路過的陌生人";
+              if (score < 50) return "🙂 友善的熟面孔";
+              if (score < 100) return "🔥 超級死黨";
+              return "👑 滿級 VIP 榮譽貴賓";
+            }
+            async function ensureLabel(name, color, description) {
+              try { await api.issues.getLabel({owner,repo,name}); }
+              catch(e) {
+                if (e.status === 404) await api.issues.createLabel({owner,repo,name,color,description});
+                else throw e;
+              }
+            }
+            async function addLabel(issueNumber, name) {
+              await ensureLabel(name, "1D76DB", "BOT 6000 automation label");
+              try { await api.issues.addLabels({owner,repo,issue_number:issueNumber,labels:[name]}); } catch(e) {}
+            }
+            async function comment(issueNumber, text) {
+              await api.issues.createComment({owner,repo,issue_number:issueNumber,body:`**[${botTag}] ${botName}** 🤖\n\n${text}`});
+            }
+            async function saveDB() {
+              dbFile = await getFile(dbPath);
+              await putFile(dbPath, JSON.stringify(db,null,2)+"\n", "BOT 6000: update relationship database", dbFile?.sha);
+            }
+            async function updateBoard() {
+              const readme = await getFile("README.md");
+              if (!readme) return;
+              const ranked = Object.entries(db).sort((a,b)=>b[1].score-a[1].score);
+              const top = ranked.slice(0,3);
+              const negatives = ranked.filter(x=>x[1].score<0).sort((a,b)=>a[1].score-b[1].score).slice(0,10);
+              const bounties = ranked.filter(x=>x[1].bounty>0).sort((a,b)=>b[1].bounty-a[1].bounty);
+              let board = `## 🤖 BOT 6000 戰況看板\n\n### 🏆 Top 3\n`;
+              board += top.length ? top.map((x,i)=>`${i+1}. @${x[0]}：${x[1].score} 分 | ${title(x[1].score)}`).join("\n") : "尚無紀錄";
+              board += "\n\n### 💀 負分名單\n";
+              board += negatives.length ? negatives.map(x=>`- @${x[0]}：${x[1].score} 分`).join("\n") : "目前無負分名單";
+              board += "\n\n### 🎯 懸賞名單\n";
+              board += bounties.length ? bounties.map(x=>`- @${x[0]}：${x[1].bounty}`).join("\n") : "目前無懸賞";
+              board += "\n\n### 📖 指令\n- `/好感度`：查看自己分數\n- `/好感度 @帳號`：查看指定帳號\n- `/決鬥 @帳號`\n- `/懸賞 @帳號 分數`\n- `/俄羅斯輪盤`\n- `/寫悔過書`\n- `/保釋 @帳號`\n- `/呼叫管理`\n";
+              const replacement = `${boardStart}\n${board}\n${boardEnd}`;
+              let text = readme.text;
+              if (text.includes(boardStart) && text.includes(boardEnd))
+                text = text.replace(new RegExp(`${boardStart}[\\s\\S]*?${boardEnd}`), replacement);
+              else text = `${text.trimEnd()}\n\n${replacement}\n`;
+              await putFile("README.md", text, "BOT 6000: refresh README dashboard", readme.sha);
+            }
+
+            await ensureHoneypot();
+            const event = context.eventName;
+            const payload = context.payload;
+            const isPR = event === "pull_request";
+            const issue = isPR ? payload.pull_request : payload.issue;
+            if (!issue) { core.info("No issue or PR payload."); return; }
+            const issueNumber = issue.number;
+            const actor = (isPR ? payload.pull_request.user : (event==="issue_comment" ? payload.comment.user : payload.issue.user)).login;
+            const repoOwner = owner.toLowerCase();
+            const text = event==="issue_comment" ? payload.comment.body : (event==="issues" ? `${payload.issue.title}\n${payload.issue.body||""}` : "");
+            if (actor.toLowerCase() === repoOwner) { core.info("Repository owner skipped."); return; }
+
+            if (isPR) {
+              const files = await api.pulls.listFiles({owner,repo,pull_number:issueNumber,per_page:100});
+              const changed = files.data.map(f=>f.filename);
+              const hits = changed.filter(f=>f===honeypotPath || f===dbPath);
+              if (hits.length) {
+                const u = user(actor);
+                if (hits.includes(honeypotPath)) u.score -= 80;
+                if (hits.includes(dbPath)) { u.score -= 100; u.tamperCount += 1; }
+                u.warnings.push({date:new Date().toISOString(),files:hits,reason:"Protected file tampering"});
+                await saveDB();
+                await addLabel(issueNumber, botTag);
+                await comment(issueNumber, `偵測到受保護檔案異動：\`${hits.join("`, `")}\`\n\n@${actor} 分數：${u.score} | ${title(u.score)}\n已記錄此次事件。`);
+                await updateBoard();
+              } else {
+                await addLabel(issueNumber, botTag);
+              }
+              return;
+            }
+
+            await addLabel(issueNumber, botTag);
+            const u = user(actor);
+            if (text.includes("/好感度")) {
+              const target = text.match(/@([A-Za-z0-9-]+)\s*\/好感度|\/好感度\s*@([A-Za-z0-9-]+)/);
+              const login = target ? (target[1]||target[2]) : actor;
+              const t = user(login);
+              await comment(issueNumber, `@${login} 的好感度：**${t.score}**\n稱號：${title(t.score)}\n訪問：${t.visits}`);
+              await saveDB(); await updateBoard(); return;
+            }
+            if (text.includes("/呼叫管理")) {
+              await comment(issueNumber, "🚨 已收到管理呼叫，BOT 6000 已記錄。");
+              await saveDB(); await updateBoard(); return;
+            }
+            if (text.includes("/寫悔過書")) {
+              u.score += 20; u.visits += 1;
+              await comment(issueNumber, `悔過書已收件。好感度 +20，目前 **${u.score}** | ${title(u.score)}`);
+              await saveDB(); await updateBoard(); return;
+            }
+            if (text.includes("/保釋")) {
+              const m = text.match(/\/保釋\s*@([A-Za-z0-9-]+)/);
+              if (m) { const target = user(m[1]); if (u.score>=100) {u.score-=100; target.score=Math.max(0,target.score); target.warnings.push({date:new Date().toISOString(),reason:`Bailed by ${actor}`}); await comment(issueNumber, `@${actor} 已替 @${m[1]} 保釋。`);} else await comment(issueNumber,"保釋失敗：需要至少 100 好感度。");}
+              await saveDB(); await updateBoard(); return;
+            }
+            if (text.includes("/決鬥")) {
+              const m = text.match(/\/決鬥\s*@([A-Za-z0-9-]+)/);
+              if (m && m[1].toLowerCase()!==actor.toLowerCase()) {
+                const target=user(m[1]); const a=Math.random()<0.5;
+                if(a){u.score+=10;target.score-=10;}else{u.score-=10;target.score+=10;}
+                await comment(issueNumber, `⚔️ 決鬥結果：@${actor} ${a?"勝利 (+10)":"敗北 (-10)"}，@${m[1]} ${a?"敗北 (-10)":"勝利 (+10)"}`);
+              }
+              await saveDB(); await updateBoard(); return;
+            }
+            if (text.includes("/懸賞")) {
+              const m = text.match(/\/懸賞\s*@([A-Za-z0-9-]+)\s+(\d+)/);
+              if(m && u.score>=20){u.score-=20;user(m[1]).bounty+=Number(m[2]); await comment(issueNumber,`🎯 @${actor} 已對 @${m[1]} 增加懸賞 ${m[2]}。`);}
+              else await comment(issueNumber,"懸賞指令格式：`/懸賞 @帳號 分數`，且需至少 20 好感度。");
+              await saveDB(); await updateBoard(); return;
+            }
+            if (text.includes("/俄羅斯輪盤")) {
+              if(Math.random()<1/6){u.score=Math.min(0,u.score)-200;await comment(issueNumber,`💥 運氣不佳！好感度 -200，目前 ${u.score}。`);}
+              else {u.score+=5;await comment(issueNumber,`🍀 安全過關！好感度 +5，目前 ${u.score}。`);}
+              await saveDB(); await updateBoard(); return;
+            }
+            const rude = ["白痴","笨蛋","垃圾","廢物","fuck","idiot"];
+            const polite = ["謝謝","感謝","請","麻煩","thank you","please"];
+            if (rude.some(w=>text.toLowerCase().includes(w))) {u.score-=15;u.warnings.push({date:new Date().toISOString(),reason:"Keyword moderation"});}
+            else if (polite.some(w=>text.toLowerCase().includes(w))) u.score+=15;
+            else u.score+=5; // Short comments are neutral in moderation and never penalized for length.
+            u.visits+=1;
+            await comment(issueNumber, `已更新 @${actor} 的好感度：**${u.score}** | ${title(u.score)}\n（短留言不會因字數而扣分。）`);
+            await saveDB(); await updateBoard();
